@@ -1,0 +1,79 @@
+version: '3.8'
+
+services:
+  # TimescaleDB: PostgreSQL with Time-Series extensions
+  db:
+    image: timescale/timescaledb:latest-pg14
+    container_name: clairity_db
+    ports:
+      - "5435:5432"
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=clairity
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - clairity_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Redis: For queuing and caching
+  redis:
+    image: redis:alpine
+    container_name: clairity_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - clairity_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Ingestion Service
+  ingestion:
+    build: ./services/ingestion
+    container_name: clairity_ingestion
+    restart: always
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@db:5432/clairity
+      # secrets injected via env_file or environment
+    env_file: .env
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - clairity_net
+
+  # ML Service (Training & API)
+  ml:
+    build: ./services/ml
+    container_name: clairity_ml
+    restart: always
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@db:5432/clairity
+    env_file: .env
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000" # Expose Inference API
+    command: uvicorn predict_api:app --host 0.0.0.0 --port 8000
+    networks:
+      - clairity_net
+
+volumes:
+  postgres-data:
+  redis-data:
+
+networks:
+  clairity_net:
+    driver: bridge
